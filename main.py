@@ -25,7 +25,40 @@ try:
     from audio_engine import search_gfw_music
 except ImportError:
     def search_gfw_music(query, limit=5):
-        return []
+        import json, urllib.request, urllib.parse
+        api_key = os.getenv("GFW_MUSIC_SEARCH_API_KEY", "").strip()
+        if not api_key:
+            return []
+        url = "https://api.gfwdev.ir/music/search?" + urllib.parse.urlencode({
+            "q": query,
+            "limit": limit,
+            "key": api_key,
+        })
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0",
+            "Authorization": f"Bearer {api_key}",
+            "x-api-key": api_key,
+        })
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        items = raw if isinstance(raw, list) else (
+            raw.get("results") or raw.get("data") or raw.get("items") or raw.get("songs") or []
+        )
+        results = []
+        for idx, item in enumerate(items[:limit], start=1):
+            if not isinstance(item, dict):
+                continue
+            title = item.get("title") or item.get("name") or query
+            artist = item.get("artist") or item.get("singer") or ""
+            full_title = f"{artist} - {title}".strip(" -") if artist else title
+            dl_url = item.get("download_url") or item.get("url") or item.get("link") or ""
+            results.append({
+                "id": idx,
+                "title": full_title,
+                "url": dl_url,
+                "source": "GFw Music Search",
+            })
+        return results
 
 logging.basicConfig(level=logging.INFO)
 
@@ -754,8 +787,8 @@ async def handle_command(reply, text, user_guid, replied_msg=None, chat_guid=Non
         lines.append("\nبرای پخش هر مورد، شماره آن را بفرستید.")
         await reply("\n\n".join(lines))
 
-    elif t.startswith("سرچ موزیک ") or t.startswith("سرچ ") or t.startswith("خواننده "):
-        query = re.sub(r"^(سرچ موزیک|سرچ|خواننده)\s+", "", t).strip()
+    elif t.startswith("سرچ موزیک ") or t.startswith("سرچ آهنگ ") or t.startswith("سرچ ") or t.startswith("خواننده "):
+        query = re.sub(r"^(سرچ موزیک|سرچ آهنگ|سرچ|خواننده)\s+", "", t).strip()
         results = []
         # اولویت ۱: جست‌وجو با وب‌سرویس GFw Music Search (در صورت تنظیم GFW_MUSIC_SEARCH_API_KEY)
         try:
