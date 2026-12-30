@@ -7,8 +7,6 @@ from pathlib import Path
 from database import Database
 from audio_engine import (
     google_search_music,
-    search_youtube_music,
-    search_gfw_music,
     search_deezer_music,
     search_itunes_music,
     search_musicbrainz_music,
@@ -16,6 +14,18 @@ from audio_engine import (
     download_via_gfw_spotify,
     apply_audio_effects,
 )
+
+try:
+    from audio_engine import search_youtube_music
+except ImportError:
+    def search_youtube_music(query, limit=5):
+        return google_search_music(query, limit)
+
+try:
+    from audio_engine import search_gfw_music
+except ImportError:
+    def search_gfw_music(query, limit=5):
+        return []
 
 logging.basicConfig(level=logging.INFO)
 
