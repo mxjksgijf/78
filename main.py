@@ -7,6 +7,7 @@ from pathlib import Path
 from database import Database
 from audio_engine import (
     google_search_music,
+    search_youtube_music,
     search_gfw_music,
     search_deezer_music,
     search_itunes_music,
@@ -67,31 +68,6 @@ import asyncio
 SEND_AUDIO_FILE = {}  # {chat_guid: True/False}
 # ذخیره تسک‌های فعال برای هر گروه (پلیر + نوار پیشرفت آنلاین)
 ACTIVE_TASKS = {}  # {chat_guid: {"player": ..., "progress_task": ..., "msg_id": ...}}
-
-def safe_delete_file(file_path):
-    """حذف ایمن فایل دانلودشده از روی سرور برای سبک ماندن فضا و رم"""
-    try:
-        if file_path and os.path.exists(file_path):
-            os.remove(file_path)
-    except OSError:
-        pass
-
-def cleanup_downloads_dir(exclude_path=None):
-    """پاک‌سازی فایل‌های قدیمی داخل پوشه downloads (به جز فایل در حال پخش)"""
-    dl_dir = "downloads"
-    if not os.path.isdir(dl_dir):
-        return
-    excl = os.path.abspath(exclude_path) if exclude_path else None
-    for name in os.listdir(dl_dir):
-        full = os.path.join(dl_dir, name)
-        if os.path.isfile(full):
-            if excl and os.path.abspath(full) == excl:
-                continue
-            try:
-                os.remove(full)
-            except OSError:
-                pass
-
 
 def format_time(seconds):
     seconds = max(0, int(seconds or 0))
@@ -161,10 +137,6 @@ async def live_progress_updater(client, chat_guid, message_id, title, source, du
                     await client.edit_message(chat_guid, message_id, final_text)
                 except Exception:
                     pass
-                # حذف فایل پس از اتمام پخش برای سبک ماندن سرور
-                if player.current and player.current.get("file"):
-                    safe_delete_file(player.current.get("file"))
-                safe_delete_file(os.path.join("downloads", "fx_current.mp3"))
                 break
 
             text = build_progress_text(
@@ -174,7 +146,7 @@ async def live_progress_updater(client, chat_guid, message_id, title, source, du
                 await client.edit_message(chat_guid, message_id, text)
             except Exception:
                 pass
-            await asyncio.sleep(12)
+            await asyncio.sleep(5)
     except asyncio.CancelledError:
         elapsed = time.time() - start_time
         stopped_text = build_progress_text(
@@ -226,12 +198,9 @@ async def stop_playback(chat_guid):
                 except Exception:
                     pass
 
-    old_file = player.current.get("file") if player.current else None
     player.vc_conn = None
     player.current = None
     player.paused = False
-    safe_delete_file(old_file)
-    safe_delete_file(os.path.join("downloads", "fx_current.mp3"))
     return True
 
 async def restart_with_effects(client, chat_guid, reply):
@@ -404,7 +373,6 @@ def search_spotify_track(query):
 async def play_track_file(client, chat_guid, reply, file_path, title, duration=0, source="Rubika"):
     """پخش یک فایل صوتی آماده در ویس‌چت با نوار پیشرفت آنلاین"""
     await stop_playback(chat_guid)
-    cleanup_downloads_dir(exclude_path=str(file_path))
     player.current = {"title": title, "url": "", "duration": duration, "file": str(file_path)}
     if client and file_path and os.path.exists(file_path):
         try:
@@ -463,6 +431,7 @@ async def fetch_replied_message(client, chat_guid, replied_msg_id):
 HELP_TEXT = """🎵 پخش و جست‌وجو
 ━━━━━━━━
 ┊سرچ + نام آهنگ
+┊سرچ یوتیوب + نام آهنگ
 ┊سرچ موزیک + عبارت
 ┊خواننده + نام خواننده
 ┊پخش + نام آهنگ
@@ -757,6 +726,24 @@ async def handle_command(reply, text, user_guid, replied_msg=None, chat_guid=Non
         except Exception as e:
             await reply(f"❌ خطا در پخش نتیجه جست‌وجو ({src_label}): {e}")
 
+    elif t.startswith("سرچ یوتیوب "):
+        query = t[len("سرچ یوتیوب "):].strip()
+        if not query:
+            return await reply("❌ نام آهنگ را بعد از «سرچ یوتیوب» بنویسید.")
+
+        await reply(f"🔎 در حال جست‌وجو در یوتیوب برای «{query}»...")
+        results = await asyncio.to_thread(search_youtube_music, query, 5)
+        if not results:
+            return await reply(f"❌ نتیجه‌ای در یوتیوب برای «{query}» پیدا نشد.")
+
+        player.last_search[user_guid] = results
+        lines = ["🎬 نتایج جست‌وجوی یوتیوب:"]
+        for r in results:
+            dur = format_time(r.get("duration") or 0) if r.get("duration") else "--:--"
+            lines.append(f"{r['id']}. {r['title']} ({dur})\n{r['url']}")
+        lines.append("\nبرای پخش هر مورد، شماره آن را بفرستید.")
+        await reply("\n\n".join(lines))
+
     elif t.startswith("سرچ موزیک ") or t.startswith("سرچ ") or t.startswith("خواننده "):
         query = re.sub(r"^(سرچ موزیک|سرچ|خواننده)\s+", "", t).strip()
         results = []
@@ -796,8 +783,11 @@ async def handle_command(reply, text, user_guid, replied_msg=None, chat_guid=Non
             item = results[idx]
             await reply(f"⏳ در حال دانلود و پخش: {item['title']} ...")
             try:
-                search_term = item.get("title") or item.get("url")
                 src_name = item.get("source") or "YouTube"
+                if src_name == "YouTube" and item.get("url"):
+                    search_term = item["url"]
+                else:
+                    search_term = item.get("title") or item.get("url")
                 track = await asyncio.to_thread(download_audio, search_term)
                 player.current = track
                 await play_track_file(
@@ -1351,10 +1341,29 @@ if __name__ == "__main__":
             except Exception as e:
                 print(f"⚠️ خطا در polling: {e}", flush=True)
 
-            await asyncio.sleep(3)
+            await asyncio.sleep(2)
+
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class KeepAliveHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"OK")
+
+        def log_message(self, format, *args):
+            pass
+
+    def start_keep_alive_server():
+        port = int(os.getenv("PORT", 10000))
+        server = HTTPServer(("0.0.0.0", port), KeepAliveHandler)
+        print(f"Keep-Alive server listening on port {port}...", flush=True)
+        server.serve_forever()
 
     async def main():
         async with Client(name=session_name) as client:
             await poll_loop(client)
 
+    threading.Thread(target=start_keep_alive_server, daemon=True).start()
     asyncio.run(main())
