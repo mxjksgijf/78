@@ -39,7 +39,6 @@ def cleanup_downloads(folder="downloads", max_files=5, max_age_seconds=3600, kee
         else:
             files.append((mtime, path))
 
-    # اگر تعداد فایل‌های باقی‌مانده از max_files بیشتر بود، قدیمی‌ترین‌ها را حذف کن
     if max_files is not None and len(files) > max_files:
         files.sort(key=lambda x: x[0])
         for _, path in files[: len(files) - max_files]:
@@ -116,17 +115,19 @@ def _base_ydl_opts(use_cookies=True, player_clients=None):
 
 
 def convert_video_to_mp3(video_path, mp3_path=None, bitrate="128k"):
-    """تبدیل سبک و استاندارد فایل صوتی برای ویس‌چت (رفع خش و قطع و وصلی)"""
+    """تبدیل سبک و استاندارد فایل صوتی برای ویس‌چت (بهینه برای CPU محدود Render)"""
     if not mp3_path:
         base, _ = os.path.splitext(video_path)
         mp3_path = f"{base}.mp3"
 
     cmd = [
         "ffmpeg", "-y",
+        "-threads", "1",
         "-i", video_path,
         "-vn",
-        "-af", "alimiter=limit=0.95",
-        "-ab", str(bitrate),
+        "-c:a", "libmp3lame",
+        "-compression_level", "5",
+        "-b:a", str(bitrate),
         "-ar", "48000",
         "-ac", "2",
         mp3_path,
@@ -301,7 +302,6 @@ def search_youtube_music(query, max_results=5):
             except Exception as parse_err:
                 print(f"YouTube JSON parse fallback: {parse_err}", flush=True)
 
-        # Fallback regex اگر ساختار ytInitialData تغییر کرده بود
         seen = set()
         for vid in re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', html):
             if vid in seen:
@@ -323,13 +323,6 @@ def search_youtube_music(query, max_results=5):
 
 
 def google_search_music(query, max_results=5):
-    """دستور سرچ:
-    1) جست‌وجو در یوتیوب (منبع اصلی سرچ)
-    2) Fallback به GFw Music Search API
-    3) Fallback به Deezer API
-    4) Fallback به iTunes Search API
-    5) Fallback به MusicBrainz API
-    """
     yt_results = search_youtube_music(query, max_results=max_results)
     if yt_results:
         print(f"Search OK via YouTube: {len(yt_results)} results", flush=True)
@@ -378,15 +371,13 @@ def _get_gfw_spotify_key():
 
 def _get_gfw_yt_key():
     return (
-        os.getenv("GFW_YOUTUBE_API_KEY")
-        or os.getenv("GFW_YT_API_KEY")
+        os.getenv("GFW_YT_API_KEY")
         or os.getenv("GFW_API_KEY")
         or ""
     ).strip()
 
 
 def _mask_secret_url(url):
-    """مخفی‌کردن کلید API داخل آدرس قبل از چاپ در لاگ."""
     return re.sub(r"((?:api_key|apikey|key)=)[^&\s]+", r"\1***", str(url), flags=re.I)
 
 
@@ -453,7 +444,6 @@ def _download_binary(url, dest_path, headers=None, timeout=30, retries=3):
 
 
 def _extract_media_url(obj):
-    """استخراج خودکار لینک دانلود صوتی از ساختارهای رایج JSON."""
     if isinstance(obj, str) and obj.startswith(("http://", "https://")):
         return obj
     if isinstance(obj, dict):
@@ -487,7 +477,6 @@ def _get_gfw_music_search_key():
 
 
 def search_gfw_music(query, max_results=5):
-    """جست‌وجوی آهنگ با وب‌سرویس GFw Music Search API."""
     api_key = _get_gfw_music_search_key()
     if not api_key:
         raise RuntimeError("متغیر محیطی GFW_MUSIC_SEARCH_API_KEY در Railway تنظیم نشده است.")
@@ -570,7 +559,6 @@ def search_gfw_music(query, max_results=5):
 
 
 def _extract_spotify_track_url(text):
-    """استخراج اولین لینک استاندارد open.spotify.com/track/... از متن یا HTML."""
     if not text:
         return None
     m = re.search(r"https?://open\.spotify\.com/track/([A-Za-z0-9]{15,30})", text)
@@ -586,7 +574,6 @@ def _extract_spotify_track_url(text):
 
 
 def _find_spotify_track_url(query):
-    """یافتن لینک open.spotify.com/track از روی اسم آهنگ بدون Odesli و Yahoo."""
     query = (query or "").strip()
     if not query:
         return None
@@ -657,7 +644,6 @@ def _find_spotify_track_url(query):
 
 
 def download_via_gfw_spotify(query_or_url, out_path=None):
-    """دانلود MP3 از وب‌سرویس رسمی GFw Spotify API با پارامتر api_key و آدرس /v1/spotify/download."""
     api_key = _get_gfw_spotify_key()
     if not api_key:
         raise RuntimeError("متغیر محیطی GFW_SPOTIFY_API_KEY در Railway تنظیم نشده است.")
@@ -714,7 +700,6 @@ def download_via_gfw_spotify(query_or_url, out_path=None):
 
 
 def _extract_gfw_yt_audio(data):
-    """استخراج بهترین لینک صوتی از ساختار واقعی GFw YouTube API (data -> downloads -> audio)."""
     if not isinstance(data, dict):
         return None, None, 0
 
@@ -727,19 +712,16 @@ def _extract_gfw_yt_audio(data):
         m = re.search(r"(\d+)", q)
         return int(m.group(1)) if m else 0
 
-    # اولویت ۱: m4a با بالاترین کیفیت (مثل 129kbps)
     m4a_items = [x for x in audio_list if isinstance(x, dict) and x.get("format") == "m4a" and x.get("url")]
     if m4a_items:
         best = max(m4a_items, key=_bitrate_num)
         return best["url"], d_obj.get("title"), int(d_obj.get("duration") or 0)
 
-    # اولویت ۲: هر فرمت صوتی دیگری با بالاترین کیفیت
     valid_items = [x for x in audio_list if isinstance(x, dict) and x.get("url")]
     if valid_items:
         best = max(valid_items, key=_bitrate_num)
         return best["url"], d_obj.get("title"), int(d_obj.get("duration") or 0)
 
-    # اولویت ۳: اگر audio خالی بود، از لینک video (کم‌حجم‌ترین ویدیو) استفاده کن
     video_list = downloads.get("video") or []
     valid_videos = [x for x in video_list if isinstance(x, dict) and x.get("url")]
     if valid_videos:
@@ -750,10 +732,9 @@ def _extract_gfw_yt_audio(data):
 
 
 def download_via_gfw_youtube(youtube_url, out_path=None):
-    """دانلود صوتی از یوتیوب با آدرس رسمی GFw YouTube API: GET /youtube?url={YT_URL}&api_key={KEY}"""
     api_key = _get_gfw_yt_key()
     if not api_key:
-        raise RuntimeError("متغیر محیطی GFW_YOUTUBE_API_KEY در Render تنظیم نشده است.")
+        raise RuntimeError("متغیر محیطی GFW_YT_API_KEY در Railway تنظیم نشده است.")
 
     u_enc = urllib.parse.quote(youtube_url, safe="")
     k_enc = urllib.parse.quote(api_key, safe="")
@@ -798,8 +779,8 @@ def download_via_gfw_youtube(youtube_url, out_path=None):
 
     raise RuntimeError("دانلود فایل صوتی از لینک دریافتی GFw YouTube ناموفق بود.")
 
+
 def download_via_cobalt(youtube_url, out_path=None):
-    """Fallback دانلود صوتی از یوتیوب با Cobalt API."""
     env_url = os.getenv("COBALT_API_URL", "").strip().rstrip("/")
     instances = []
     if env_url:
@@ -864,7 +845,6 @@ def download_via_cobalt(youtube_url, out_path=None):
 
 
 def download_via_pytubefix(query_or_url, out_path=None):
-    """دانلود صوتی از یوتیوب با کتابخانه pytubefix (جایگزین yt-dlp)."""
     from pytubefix import YouTube, Search
 
     target = (query_or_url or "").strip()
@@ -914,7 +894,6 @@ def download_via_pytubefix(query_or_url, out_path=None):
 
 
 def _quick_find_youtube_url(query):
-    """پیدا کردن سریع اولین لینک یوتیوب از روی نام آهنگ بدون yt-dlp."""
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -937,7 +916,6 @@ def _quick_find_youtube_url(query):
 
 
 def download_via_gfw_music(query_or_url, out_path=None):
-    """دانلود مستقیم MP3 از وب‌سرویس GFw Music Search API (یا لینک مستقیم download_url آن)."""
     target = (query_or_url or "").strip()
     if not target:
         raise RuntimeError("نام آهنگ یا لینک خالی است.")
@@ -982,7 +960,6 @@ def download_via_gfw_music(query_or_url, out_path=None):
 
 
 def download_audio(query_or_url, out_path=None):
-    """پخش از GFw Music و دانلود لینک مستقیم یوتیوب با Fallback خودکار به Cobalt و pytubefix."""
     target = (query_or_url or "").strip()
     if not target:
         raise RuntimeError("نام آهنگ یا لینک خالی است.")
@@ -990,7 +967,6 @@ def download_audio(query_or_url, out_path=None):
     low = target.lower()
     if "youtube.com/" in low or "youtu.be/" in low:
         errors = []
-        # ۱) اولویت اول: GFw YouTube API
         try:
             print(f"[GFw YouTube] Direct link: {target}", flush=True)
             return download_via_gfw_youtube(target, out_path=out_path)
@@ -998,14 +974,12 @@ def download_audio(query_or_url, out_path=None):
             errors.append(f"GFw YouTube: {e}")
             print(f"[GFw YouTube FAILED] {e} -> trying Cobalt...", flush=True)
 
-        # ۲) Fallback اول: Cobalt API
         try:
             return download_via_cobalt(target, out_path=out_path)
         except Exception as e:
             errors.append(f"Cobalt: {e}")
             print(f"[Cobalt FAILED] {e} -> trying pytubefix...", flush=True)
 
-        # ۳) Fallback دوم: pytubefix
         try:
             return download_via_pytubefix(target, out_path=out_path)
         except Exception as e:
@@ -1017,13 +991,17 @@ def download_audio(query_or_url, out_path=None):
     print(f"[GFw Music / SoundCloud] Downloading for: {target}", flush=True)
     return download_via_gfw_music(target, out_path=out_path)
 
+
 def build_ffmpeg_filter(volume=100, speed=1.0, bass=0, treble=0):
+    """ساخت زنجیره فیلتر سبک و بهینه برای حفظ کیفیت و جلوگیری از فشار روی CPU در Render."""
     vol = max(1, min(200, volume)) / 100.0
     spd = max(0.5, min(5.0, speed))
-    bass_db = (max(0, min(100, bass)) / 100.0) * 15
-    treble_db = (max(0, min(100, treble)) / 100.0) * 15
+    bass_db = (max(0, min(100, bass)) / 100.0) * 10
+    treble_db = (max(0, min(100, treble)) / 100.0) * 10
 
-    filters = [f"volume={vol}"]
+    filters = []
+    if abs(vol - 1.0) > 0.01:
+        filters.append(f"volume={vol:.2f}")
     if spd != 1.0:
         rem = spd
         while rem > 2.0:
@@ -1031,18 +1009,31 @@ def build_ffmpeg_filter(volume=100, speed=1.0, bass=0, treble=0):
             rem /= 2.0
         filters.append(f"atempo={rem:.2f}")
     if bass_db > 0:
-        filters.append(f"bass=g={bass_db:.1f}")
+        filters.append(f"bass=g={bass_db:.1f}:f=100")
     if treble_db > 0:
-        filters.append(f"treble=g={treble_db:.1f}")
-    filters.append("alimiter=limit=0.95")
-    return ",".join(filters)
+        filters.append(f"treble=g={treble_db:.1f}:f=8000")
+    if vol > 1.0 or bass_db > 0 or treble_db > 0:
+        filters.append("alimiter=limit=0.95")
+
+    return ",".join(filters) if filters else "anull"
 
 
 def apply_audio_effects(input_file, output_file, volume=100, speed=1.0, bass=0, treble=0, seek_sec=0, bitrate="128k"):
+    """اعمال افکت‌های صوتی با حداقل مصرف CPU روی Render و حفظ کیفیت خروجی."""
     af = build_ffmpeg_filter(volume, speed, bass, treble)
-    cmd = ["ffmpeg", "-y"]
+    cmd = ["ffmpeg", "-y", "-threads", "1"]
     if seek_sec > 0:
         cmd += ["-ss", str(seek_sec)]
-    cmd += ["-i", input_file, "-af", af, "-ab", str(bitrate), "-ar", "48000", "-ac", "2", output_file]
+    cmd += [
+        "-i", input_file,
+        "-vn",
+        "-af", af,
+        "-c:a", "libmp3lame",
+        "-compression_level", "5",
+        "-b:a", str(bitrate),
+        "-ar", "48000",
+        "-ac", "2",
+        output_file,
+    ]
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return output_file
